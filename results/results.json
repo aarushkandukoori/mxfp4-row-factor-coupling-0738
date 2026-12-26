@@ -1,0 +1,14 @@
+{
+  "rows": 256,
+  "row_width": 256,
+  "candidates": 16,
+  "dis_w_rho0_pct": 67.58,
+  "dis_w_rho95_pct": 87.89,
+  "dis_bd_rho0_pct": 0.0,
+  "dis_bd_rho95_pct": 85.94,
+  "xratio_rho50": 0.2261,
+  "xratio_rho95": 0.4543,
+  "gap_w_rho95_pct": 321.4893,
+  "gap_bd_rho95_pct": 183.6679,
+  "cancel_rho95": 0.5669
+}
