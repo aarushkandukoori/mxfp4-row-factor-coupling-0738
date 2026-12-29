@@ -1,2 +1,5 @@
+runs/
 __pycache__/
-*.pyc
+real_model/report/*.aux
+real_model/report/*.log
+real_model/report/report.pdf

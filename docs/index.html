@@ -9,9 +9,41 @@ img,video{max-width:100%;height:auto}.note{background:#f4f4f4;padding:.7rem 1rem
 a{color:#0b4f9c}footer{margin-top:2.5rem;color:#555;font-size:.9rem}
 </style></head><body>
 <h1>Cross-group coupling in per-row MXFP4 macro factors</h1>
-<p>A pure-Python toy that sweeps activation correlation and measures how often cheaper scoring rules pick a different per-row MXFP4 macro factor than the full output-error rule.</p>
-<p class="note">A small toy illustration on synthetic data. Inspired by Zhao et al., MacroFit: Hardware-Efficient Macro Scaling for MXFP4 Quantization (arXiv:2612.40738).
-It is not a reproduction of that paper and does not use its data or results.</p>
+<p>How much does scoring a shared per-row MXFP4 macro factor on the full dot product lower output error, compared with cheaper rules that score each group on its own? A toy on synthetic data, and now a first check on a real model (Qwen3-0.6B).</p>
+<p class="note">Based on Zhao, Li et al., MacroFit: Hardware-Efficient Macro Scaling for MXFP4 Quantization (arXiv:2612.40738). The method, candidate grid and scoring rules are theirs.
+This is an independent small-scale check. It does not use the paper's code or data and does not reproduce its reported numbers.</p>
+<!-- real-model:start -->
+<h2>New - first results on a real model (Qwen3-0.6B)</h2>
+<p>The toy further down uses synthetic data only. This section checks the same question on a real model and measures what
+matters in the end, how much the <em>output</em> error goes down. Setup - Qwen3-0.6B, group-32 MXFP4 with even-rounded E8M0 scales, one macro factor per
+output row from the paper's grid {1 + j/16}, calibration on 64 random 512-token windows of WikiText-2 train, and every number
+below measured on WikiText-2 test (held out). Four rules pick the factor - MBS (weight error), Diagonal, Block-32 (within-group
+errors only) and Dense (the full dot product, so group errors can add or cancel). The quantizer reproduces the worked example
+in Appendix C of the paper exactly (unit test in <code>real_model/test_mxfp4.py</code>).</p>
+<table>
+<tr><td>Rows where Block-32 and Dense pick different factors (weight-only)</td><td>75.7%</td></tr>
+<tr><td>Held-out output error, Dense vs Block-32, pooled (weight-only)</td><td>14.3% lower</td></tr>
+<tr><td>Layers where Dense has lower held-out output error than Block-32</td><td>196 of 196</td></tr>
+<tr><td>Per-layer cut, median (range)</td><td>15.3% (4.9% to 51.5%)</td></tr>
+<tr><td>Held-out output error, Dense vs Block-32, pooled (W4A4)</td><td>14.0% lower</td></tr>
+</table>
+<p><img src="real/fig1_pooled_error.png" alt="Held-out output error of each rule relative to plain MXFP4"></p>
+<p>WikiText-2 test perplexity (token level, 2048-token windows, one run each, lower is better):</p>
+<table><tr><td></td><td>BF16</td><td>c = 1</td><td>MBS</td><td>Diagonal</td><td>Block-32</td><td>Dense</td></tr><tr><td>weight-only (W4A16)</td><td>20.95</td><td>26.49</td><td>24.73</td><td>23.60</td><td>23.99</td><td><b>22.72</b></td></tr><tr><td>W4A4, MBS-static activations</td><td>-</td><td>32.73</td><td>31.40</td><td>29.31</td><td>29.36</td><td><b>27.70</b></td></tr></table>
+<p><img src="real/fig2_disagree_vs_gain.png" alt="Per layer, disagreement rate against output error cut"></p>
+<p>Layers where Block-32 and Dense disagree more tend to gain more (rank correlation 0.57
+across layers), but the disagreement rate alone is a weak predictor of the gain. Two down projections (blocks
+2, 27)
+gain about half their error, while the typical down projection gains the least.</p>
+<p><video controls preload="metadata" src="real-model-demo.mp4" width="640"></video><br>
+A 46-second narrated animation of the main figure.</p>
+<p><a href="real_model_report.pdf">Write-up of these initial results (PDF)</a></p>
+<p class="note">Initial results - one small model, one calibration draw, inputs to each layer taken from the BF16 model, token-level
+perplexity only. Not yet checked - more models and seeds, the W4A4 reference forward pass used in the paper, and downstream tasks.
+Reproduce with <code>python3 real_model/run_real.py select --out runs</code>, then <code>ppl</code>, then
+<code>real_model/analyze.py</code>.</p>
+<h2>Earlier - toy on synthetic data</h2>
+<!-- real-model:end -->
 <h2>What the demo does</h2><p>A toy illustration on synthetic data, written in pure standard library Python (matplotlib is used for the figure when present, otherwise a built-in PNG writer is used). One synthetic layer has 256 rows of width 256 (8 groups of 32) with Student-t weights. Each row is divided by one of 16 toy macro factors (2^(i/16)), quantized with group-32 MXFP4 round-to-nearest, and multiplied back. Activations follow an analytic 4-factor latent model plus per-channel noise, and a knob rho sets the share of variance from the shared factors. For each candidate the code splits e^T H e into within-group and cross-group parts. It then reports, across rho, how often the weight-MSE rule and the within-group (block-diagonal) rule pick a different factor than the full dense-H rule, the extra output error that costs, the mean |cross|/within ratio, and how often the cross term is negative (cancellation). At rho = 0 the cross term is exactly zero and the block-diagonal pick matches the dense pick, which works as a sanity check. Outputs are results/results.json and results/figure.png.</p>
 <h2>What it showed (synthetic data, one toy setup)</h2>
 <table><tr><td>Rows in the synthetic layer</td><td>256</td></tr><tr><td>Row width (weights per row)</td><td>256</td></tr><tr><td>Candidate macro factors per row</td><td>16</td></tr><tr><td>Weight-MSE rule differs from dense, rho 0 (%)</td><td>67.58</td></tr><tr><td>Weight-MSE rule differs from dense, rho 0.95 (%)</td><td>87.89</td></tr><tr><td>Within-group rule differs from dense, rho 0 (%)</td><td>0.0</td></tr><tr><td>Within-group rule differs from dense, rho 0.95 (%)</td><td>85.94</td></tr><tr><td>Mean |cross| / within ratio, rho 0.5</td><td>0.2261</td></tr><tr><td>Mean |cross| / within ratio, rho 0.95</td><td>0.4543</td></tr><tr><td>Extra output error, weight-MSE pick, rho 0.95 (%)</td><td>321.4893</td></tr><tr><td>Extra output error, within-group pick, rho 0.95 (%)</td><td>183.6679</td></tr><tr><td>Share of candidates with negative cross term, rho 0.95</td><td>0.5669</td></tr></table>
@@ -23,7 +55,7 @@ It is not a reproduction of that paper and does not use its data or results.</p>
 <p><strong>Predicting when cross-group coupling changes the per-row macro factor</strong>. For one macro factor shared per MXFP4 row, can simple layer statistics, such as how strongly activations correlate across groups, predict which layers get a different factor from output-aware scoring than from weight-error scoring?</p>
 <ol><li>Week 1: extend the toy to calibration activations from one layer of a small open model, keeping a 16-candidate per-row search.</li><li>Week 2: per layer, measure cross-to-within error ratio, cross-group correlation strength, row width, and how often weight-error and output-aware picks disagree.</li><li>Week 3: fit a simple predictor of disagreement from those statistics and test it on held-out layers and a second model.</li><li>Week 4: write a short note with the predictor, its failure cases, and code, and go over it together.</li></ol>
 <p><a href="proposal.pdf">Proposal as a one-page PDF</a></p>
-<h2>Code</h2><p><a href="https://github.com/aarushkandukoori/mxfp4-row-factor-coupling-0738">https://github.com/aarushkandukoori/mxfp4-row-factor-coupling-0738</a> (MIT license). Run it with
-<code>python3 src/run_demo.py</code>.</p>
+<h2>Code</h2><p><a href="https://github.com/aarushkandukoori/mxfp4-row-factor-coupling-0738">https://github.com/aarushkandukoori/mxfp4-row-factor-coupling-0738</a> (MIT license). Run the toy with
+<code>python3 src/run_demo.py</code>. The real-model check is in <code>real_model/</code> (steps in the README).</p>
 <footer>Made by Aarush Kandukoori, Carnegie Mellon University. Contact: akanduko@andrew.cmu.edu</footer>
 </body></html>

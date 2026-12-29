@@ -1,0 +1,8 @@
+Dense gives the lowest perplexity in both settings - \pplDenseA{} vs \pplBlkA{} for Block-32 in the weight-only setting
+(BF16 is \pplBf, $c=1$ is \pplRtnA), and \pplDenseB{} vs \pplBlkB{} in W4A4. In the weight-only setting Dense recovers
+\recDenseA\% of the perplexity gap between $c=1$ and BF16, and Block-32 recovers \recBlkA\%.
+
+One result does not follow the layer-level order. Block-32 has lower held-out output error than Diagonal in the table
+above, yet its perplexity is slightly higher in both settings (\pplBlkA{} vs \pplDiagA{} weight-only, \pplBlkB{} vs
+\pplDiagB{} W4A4). Layer output error does not map one to one onto perplexity, and with one run we cannot yet tell
+whether this small gap is noise.

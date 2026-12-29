@@ -1,0 +1,194 @@
+\documentclass[10.5pt]{article}
+\usepackage[margin=0.9in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\setlist{itemsep=1pt,topsep=3pt}
+\titleformat{\section}{\large\bfseries}{\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{10pt}{4pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\input{numbers.tex}
+
+\begin{document}
+
+\begin{center}
+{\Large\bfseries Shared MXFP4 row factors on a real model}\\[3pt]
+{\large Initial results on Qwen3-0.6B: does scoring the full dot product lower output error?}\\[6pt]
+Aarush Kandukoori, Carnegie Mellon University \quad December 2026\\[2pt]
+{\small Based on Zhao, Li et al., \emph{MacroFit: Hardware-Efficient Macro Scaling for MXFP4 Quantization} (arXiv:2612.40738).
+The method, candidate grid and scoring rules are theirs. Code: \url{https://github.com/aarushkandukoori/mxfp4-row-factor-coupling-0738}}
+\end{center}
+
+\section{Question - output error, not only disagreement}
+
+An earlier toy on synthetic data showed that the within-group rule often picks a different shared row factor than the
+full dot-product rule. At $\rho=0.1$ it disagreed on 32\% of rows, yet its average output error was only 1.4\% higher.
+So disagreement alone says little. This note moves to a real model and asks the question that matters:
+when a shared factor is scored on the whole dot product (the sum of the groups' partial dot products, so group errors add
+or cancel with their signs), how much does the \emph{held-out output error} go down, and does that carry over to perplexity?
+
+\section{Setup - one small open model, real calibration data, held-out evaluation}
+
+\begin{itemize}
+\item Model - Qwen3-0.6B (28 decoder blocks, 7 linear layers each, \nRowsA{} output rows in total). Embeddings and LM head stay in BF16.
+\item Quantizer - group-32 MXFP4 with E2M1 values and even-rounded E8M0 block scales, one macro factor per output row
+from $C=\{1+j/16\}_{j=0}^{15}$, $\hat w(c)=Q_w(cw)/c$, as in the paper. A unit test reproduces the paper's Appendix C example
+exactly: the dense score picks $k=25$ for $H_+$ and $k=26$ for $H_-$, while the block-diagonal score picks $k=17$ for both.
+\item Calibration - 64 random windows of 512 tokens from WikiText-2 train (32{,}768 tokens). For each layer,
+$H=X^\top X$ over those tokens.
+\item Held-out evaluation - layer outputs on the first 64 windows of 512 tokens of WikiText-2 test, and perplexity on the
+full WikiText-2 test set (\pplWindows{} windows of 2048 tokens, \pplTokens{} predicted tokens, token level).
+\item Four rules pick each row's factor - MBS (squared weight error), Diagonal ($e^\top \mathrm{diag}(H)\, e$),
+Block-32 (within-group only, $\sum_g e_g^\top H_{gg} e_g$) and Dense ($e^\top H e$, cross-group terms included). We also
+report $c=1$ for every row (plain MXFP4) and a held-out oracle that picks the best factor per row using the test data
+itself. The oracle is a bound, not a method.
+\item Output error metric - the weight-induced output error $\|X_{\text{test}}(\hat W-W)^\top\|_F^2$ on held-out inputs,
+pooled over all layers and also per layer.
+\item Two settings - weight-only (W4A16, $H$ from BF16 inputs) and W4A4 ($H$ from MBS-static quantized inputs, the
+activation path in the paper's Appendix D; perplexity also quantizes every linear input this way).
+\end{itemize}
+
+Differences from the paper, so the numbers are not comparable one to one: inputs to every layer come from the BF16
+model (the paper uses an MBS W4A4 reference forward pass), calibration uses WikiText-2 instead of the Pile, the model is
+much smaller, and perplexity is token level.
+
+\section{Results - Dense lowers held-out output error in every layer}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+ & MBS & Diagonal & Block-32 & Dense & oracle (bound)\\
+\midrule
+held-out output error vs $c=1$, W4A16 & \relMbsA & \relDiagA & \relBlkA & \textbf{\relDenseA} & \relOrcA\\
+held-out output error vs $c=1$, W4A4 & \relMbsB & \relDiagB & \relBlkB & \textbf{\relDenseB} & \relOrcB\\
+rows picking a different factor than Dense, W4A16 & \disMbsA\% & \disDiagA\% & \disBlkA\% & - & - \\
+rows picking a different factor than Dense, W4A4 & \disMbsB\% & \disDiagB\% & \disBlkB\% & - & - \\
+\bottomrule
+\end{tabular}
+\caption{Pooled held-out weight-induced output error over all 196 linear layers, divided by the error with $c=1$ in every
+row (lower is better).}
+\end{table}
+
+\begin{itemize}
+\item Dense vs Block-32 - in the weight-only setting, Dense cuts pooled held-out output error by \cutBlkA\% relative to
+Block-32 (W4A4 - \cutBlkB\%). Put the other way, the Block-32 picks leave \extraBlkA\% more output error than the Dense picks.
+\item Every layer - Dense is lower than Block-32 on held-out inputs in \nLowerA{} of \nLayersA{} layers. The per-layer cut
+has median \medCutA\% (range \minCutA\% to \maxCutA\%).
+\item Rows that switch - on the rows where Dense and Block-32 disagree, Dense gives lower held-out error on \chWinA\% of
+them, and pooled error on those rows falls by \chCutA\%.
+\item Close to the bound - Dense closes \gapA\% of the gap between Block-32 and the held-out oracle, so the calibration
+$H$ from 32{,}768 tokens transfers well to new text.
+\item Other rules - Dense is \cutDiagA\% below Diagonal and \cutMbsA\% below MBS. Block-32 itself is \blkVsDiagA\% below
+Diagonal.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.78\linewidth]{../../results/real_model/fig1_pooled_error.png}
+\caption{Pooled held-out output error of each rule, relative to $c=1$ in every row. Both settings show the same order.}
+\end{figure}
+
+\section{Disagreement and the gain it buys}
+
+The toy predicted that disagreement and output gain can come apart. On the real model the within-group rule disagrees
+with Dense far more often (\disBlkA\% of rows vs 32\% in the toy at $\rho=0.1$), and the cost is far larger too
+(\extraBlkA\% extra output error vs 1.4\%). Figure~2 shows, per layer, how often the two rules disagree against how much
+Dense cuts the held-out error. Layers that disagree more tend to gain more (rank correlation \rhoDisCutA{} across layers), but the spread is wide: among
+the 26 layers with 72\% to 74\% disagreement, the cut ranges from 5.3\% to 18.0\%. So the disagreement rate alone is a
+weak predictor of the gain.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{../../results/real_model/fig2_disagree_vs_gain.png}
+\caption{Each dot is one linear layer. x - share of rows where Block-32 and Dense pick different factors. y - held-out
+output error cut by Dense relative to Block-32.}
+\end{figure}
+
+The paper's sensitivity ratio $R_r=\mathrm{Var}_c[C_r(c)]/\mathrm{Var}_c[L_{D,r}(c)]$ (cross-group term vs diagonal loss)
+behaves the same way here as in its Qwen3-8B study. The median $R_r$ is \RmedA. From the lowest to the highest quartile
+of $R_r$, Block-32 vs Dense disagreement rises from \qOneDisA\% to \qFourDisA\%, and the held-out cut from \qOneCutA\% to
+\qFourCutA\%.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lccccccc}
+\toprule
+ & q & k & v & o & gate & up & down\\
+\midrule
+rows where Block-32 $\neq$ Dense (\%) & \pdQA & \pdKA & \pdVA & \pdOA & \pdGateA & \pdUpA & \pdDownA\\
+pooled held-out cut, Dense vs Block-32 (\%) & \pcQA & \pcKA & \pcVA & \pcOA & \pcGateA & \pcUpA & \pcDownA\\
+\bottomrule
+\end{tabular}
+\caption{By projection type, weight-only setting.}
+\end{table}
+
+The down projections show the largest pooled cut, but that comes from two layers (blocks \downTopBlocksA, cuts of
+\downTopCutsA\%). The median down projection gains only \downMedA\%, the smallest of any type. Pooled numbers weight each
+layer by its output error, so a few high-energy layers can dominate them. The output projections (o) gain the most
+consistently in the middle blocks (Figure~3).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.84\linewidth]{../../results/real_model/fig3_per_block.png}
+\caption{Held-out output error cut by Dense relative to Block-32, per block and projection type (weight-only).}
+\end{figure}
+
+\section{End to end - held-out perplexity}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+ & BF16 & $c=1$ & MBS & Diagonal & Block-32 & Dense\\
+\midrule
+W4A16 (weight-only) & \pplBf & \pplRtnA & \pplMbsA & \pplDiagA & \pplBlkA & \textbf{\pplDenseA}\\
+W4A4 (MBS-static activations) & - & \pplRtnB & \pplMbsB & \pplDiagB & \pplBlkB & \textbf{\pplDenseB}\\
+\bottomrule
+\end{tabular}
+\caption{WikiText-2 test perplexity, token level, 2048-token windows, one run each. Lower is better. In W4A4 every
+column quantizes activations the same way, so only the weight factors differ.}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.78\linewidth]{../../results/real_model/fig4_ppl.png}
+\caption{The same perplexities as a chart. The dashed line is the BF16 model.}
+\end{figure}
+
+\input{ppl_text.tex}
+
+\section{What is still missing}
+
+\begin{itemize}
+\item One small model and one calibration draw. No seeds, no confidence intervals, no second model yet.
+\item Inputs come from the BF16 model at every layer. The paper scores on a W4A4 reference forward pass, so errors from
+earlier layers are not in our $H$.
+\item Perplexity only, token level. No downstream tasks.
+\item In W4A4 the perplexity uses our own simulation of MBS-static activation scaling, and the score covers only the
+weight-induced error, not the full W4A4 loss the paper also studies (its Section 3.3).
+\item Block-32 here is \blkVsDiagA\% better than Diagonal, while the paper reports 0.32\% on Qwen3-8B. Which of the
+differences above causes that gap is an open question.
+\end{itemize}
+
+\section{Next steps toward a short workshop paper}
+
+\begin{enumerate}
+\item Repeat on two more small open models and three calibration draws, with the W4A4 reference forward pass.
+\item Test cheap per-layer signals (the $R_r$ ratio, activation outliers, block depth) as predictors of how much a layer
+gains from Dense scoring, since disagreement alone predicts poorly.
+\item If a cheap signal works, use it to decide where the $O(d^2)$ Dense score is worth paying for, and measure perplexity
+when only those layers use it.
+\end{enumerate}
+
+\vspace{4pt}
+{\small Made by Aarush Kandukoori. All numbers come from the saved outputs in the repository\\(\texttt{results/real\_model/summary.json}).}
+
+\end{document}
